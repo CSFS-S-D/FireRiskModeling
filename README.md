@@ -16,6 +16,13 @@ from point clouds.
 Elevation, slope, and aspect are simple. Elevation is a product from DJI
 Terra, and we can use it to create the slope and aspect rasters.
 
+<details>
+
+<summary>
+
+Show
+</summary>
+
 ``` r
 # Libraries
 library(terra)
@@ -30,6 +37,8 @@ elevation = rast("OUTPUTS_drone/Products/Cloud2Trees_products/point_cloud_proces
 chm = rast("OUTPUTS_drone/Products/Cloud2Trees_products/point_cloud_processing_delivery/chm_0.25m.tif")
 trees = vect("OUTPUTS_drone/Products/Vector/ttops_c.gpkg")
 ```
+
+</details>
 
 <br> We need to download the fuel model data from the Landfire database.
 The rlandfire package can help us do that. We’ll also download the
@@ -211,8 +220,8 @@ names(fuelModels)
 ``` r
 surfaceSums = rowSums(fuelModels[, 2:7])
 
-initSpread = cfis(fsg = values(cbh_mean)/10, u10 = 10, effm = 10,
-    sfc = surfaceSums[["A10"]], cbd = values(canopyBulkDensity)/100,
+initSpread = cfis(fsg = values(cbh_mean), u10 = 10, effm = 10,
+    sfc = surfaceSums[["A10"]], cbd = values(canopyBulkDensity),
     id = 1)
 
 crownFireProb = ba
@@ -221,7 +230,7 @@ crownFireProb = mask(crownFireProb, canopyBaseHeight)
 plot(crownFireProb, col = map.pal("bgyr", 100), main = "Crown Fire Probability (%) - Lodgepole")
 ```
 
-![](FlammapLayers_files/figure-gfm/crown%20fire%20intiation%20and%20spread-1.png)<!-- -->
+![](README_files/figure-gfm/crown%20fire%20intiation%20and%20spread-1.png)<!-- -->
 <br> The sums of Scott and Burgan’s TL7 surface fuels and Anderson’s
 “Timber” surface fuels are very similar, but there are also some aspen
 stands in the Frisco Backyard. Let’s see how Crown fire probability
@@ -237,11 +246,11 @@ crownFireProb = mask(crownFireProb, canopyBaseHeight)
 plot(crownFireProb, col = map.pal("bgyr", 100), main = "Crown Fire Probability (%) Aspen")
 ```
 
-![](FlammapLayers_files/figure-gfm/tl7-1.png)<!-- --> <br> Not
-surprisingly, crown fire potential is much lower for the aspen fuel
-model. Let’s look at crown rate of spread. I’m going to stick with Scott
-and Burgan’s models because they offer more categories thus flexibility.
-I’ve set the fuel model to TL7.
+![](README_files/figure-gfm/tl7-1.png)<!-- --> <br> Not surprisingly,
+crown fire potential is much lower for the aspen fuel model. Let’s look
+at crown rate of spread. I’m going to stick with Scott and Burgan’s
+models because they offer more categories thus flexibility. I’ve set the
+fuel model to TL7.
 
 ``` r
 initSpread = cfis(fsg = values(cbh_mean)/10, u10 = 10, effm = 10,
@@ -253,15 +262,14 @@ crownROS = mask(crownROS, canopyBaseHeight)
 plot(crownROS, col = map.pal("bgyr", 100), main = "Crown Fire ROS (meters/min) Lodgepole")
 ```
 
-![](FlammapLayers_files/figure-gfm/cROS-1.png)<!-- --> <br> \###
-Rothermel Model Okay, that was interesting, but there’s also the
-Rothermel fuel model which takes slope and aspect into consideration,
-which is important in mountainous terrain. It’s a more complex model and
-it needs a lot more data, so we’ll need to get all that together. The
-canopy fuels data is mostly drone data. We can use standard fuel models
-from Anderson (1982) or Scott and Burgan (2005) to get the rest. We’ll
-also need to do some work so we can map the results back into a raster
-layer.
+![](README_files/figure-gfm/cROS-1.png)<!-- --> <br> \### Rothermel
+Model Okay, that was interesting, but there’s also the Rothermel fuel
+model which takes slope and aspect into consideration, which is
+important in mountainous terrain. It’s a more complex model and it needs
+a lot more data, so we’ll need to get all that together. The canopy
+fuels data is mostly drone data. We can use standard fuel models from
+Anderson (1982) or Scott and Burgan (2005) to get the rest. We’ll also
+need to do some work so we can map the results back into a raster layer.
 
 ``` r
 # Create rasters from the products of the canFuel function above.
@@ -316,4 +324,4 @@ values(ros) = vs
 plot(ros, main="Crown Fraction Burned (%)", col=map.pal("bgyr", 100))
 ```
 
-![](FlammapLayers_files/figure-gfm/rothermel-1.png)<!-- -->
+![](README_files/figure-gfm/rothermel-1.png)<!-- -->

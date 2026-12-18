@@ -21,6 +21,8 @@ We can use lidar and structure from motion (sfm) point clouds from UAV data coll
 
 Elevation, slope, and aspect are simple. Elevation is a product from DJI Terra, and we can use it to create the slope and aspect rasters.
 
+<details>
+<summary>Show</summary>
 ```{r terrain layers}
 # Libraries
 library(terra)
@@ -36,6 +38,8 @@ chm = rast("OUTPUTS_drone/Products/Cloud2Trees_products/point_cloud_processing_d
 trees = vect("OUTPUTS_drone/Products/Vector/ttops_c.gpkg")
 
 ```
+</details>
+
 
 <br>
 We need to download the fuel model data from the Landfire database. The rlandfire package can help us do that. We'll also download the landfire canopy cover data to provide an example to follow for categorization and display.
@@ -179,7 +183,7 @@ cbh_mean = subst(canopyBaseHeight, NA, 0)
 names(fuelModels)
 surfaceSums = rowSums(fuelModels[,2:7])
 
-initSpread = cfis(fsg=values(cbh_mean)/10, u10=10, effm=10, sfc=surfaceSums[["A10"]], cbd=values(canopyBulkDensity)/100, id=1)
+initSpread = cfis(fsg=values(cbh_mean), u10=10, effm=10, sfc=surfaceSums[["A10"]], cbd=values(canopyBulkDensity), id=1)
 
 crownFireProb = ba
 values(crownFireProb) = as.integer(round(initSpread$mean.1))
