@@ -11,24 +11,11 @@ Flammap needs elevation (digital terrain model \[dtm\]), slope, aspect,
 fuel model, canopy cover, canopy height, canopy base height, and canopy
 bulk density rasters to estimate a number of fire risk metrics. With a
 little extra processing we can create all these layers except fuel model
-from point clouds.
-
-Elevation, slope, and aspect are simple. Elevation is a product from DJI
-Terra, and we can use it to create the slope and aspect rasters.
-
-<details>
-
-<summary>
-
-Show
-</summary>
+from point clouds. I’ll load raster and vector layers that are the
+primary products of cloud2trees. The fire modeling takes only a few more
+steps. I’ll work with the Frisco Backyard data.
 
 ``` r
-# Libraries
-library(terra)
-library(rlandfire)
-library(firebehavioR)
-
 setwd("C:/Users/csfsuser/Colostate/Science & Data - GIS Team Server/PROJECTS/Drone/Frisco_GRFO/")
 
 
@@ -38,12 +25,15 @@ chm = rast("OUTPUTS_drone/Products/Cloud2Trees_products/point_cloud_processing_d
 trees = vect("OUTPUTS_drone/Products/Vector/ttops_c.gpkg")
 ```
 
-</details>
+<br>
 
-<br> We need to download the fuel model data from the Landfire database.
-The rlandfire package can help us do that. We’ll also download the
-landfire canopy cover data to provide an example to follow for
-categorization and display.
+We need to download the fuel model data from the Landfire database. The
+rlandfire package can help us do that. We’ll also download the landfire
+canopy cover data to provide an example to follow for categorization and
+display. We found that Flammap is pretty particular about the input
+data, so I all the numeric raster data and made sure the canopy cover
+raster from our drone data is categorized the same as the landfire
+canopy cover data.
 
 ``` r
 setwd("C:/Users/csfsuser/Colostate/Science & Data - GIS Team Server/PROJECTS/Drone/Github/FireRiskModeling/")
@@ -72,11 +62,13 @@ resp = landfireAPIv2(products, aoi[c(1, 3, 2, 4)], email, projection,
 unzip(save_file, exdir = "Landfire/Data/")
 ```
 
-<br> We can create the canopy cover raster from a canopy height model
-(chm). One of cloud2trees standard outputs is a chm, and we typically
-run cloud2trees on all our forest management drone mapping data. We’ll
-copy some of categories and meta data from the Landfire canopy cover
-data we downloaded before.
+<br>
+
+I created the canopy cover raster from a canopy height model (chm). One
+of cloud2trees standard outputs is a chm, and we typically run
+cloud2trees on all our forest management drone mapping data. I copied
+some of categories and meta data from the Landfire canopy cover data we
+downloaded before.
 
 ``` r
 rastFile = dir("Landfire/Data/", pattern = "tif$", full.names = T)
@@ -87,6 +79,13 @@ landfire_FM = rast(rastFile[3]) |>
     disagg(3)
 landfire_CC = rast(rastFile[4]) |>
     disagg(3)
+
+# Calculate slope and aspect and reproject
+slope = terrain(elevation, v = "slope") |>
+    project(landfire_CC)
+aspect = terrain(elevation, v = "aspect") |>
+    project(landfire_CC)
+elevation = project(elevation, landfire_CC)
 
 # Make canopy cover layer
 chm = classify(chm, matrix(c(NA, 2, 0, 2, 50, 1), ncol = 3, byrow = T))
@@ -113,12 +112,16 @@ levels(canopyCover) = thing
 coltab(canopyCover) = thing[, c(1, 7, 8, 9)]
 ```
 
-<br> We can create the last three layers, canopy height, canopy base
-height (cbh), and canopy bulk density (cbd), using the tree tops vector
-file from cloud2trees. It has height and base height information for
-each tree that was detected by cloud2trees, and we can use that
-information to calculate cbd with a function in the firebehavioR
-package.
+<br> I created the last three layers, canopy height, canopy base height
+(cbh), and canopy bulk density (cbd), using the tree tops vector file
+from cloud2trees. It has height and base height information for each
+tree that was detected by cloud2trees, and that information can be used
+to calculate cbd with a function in the firebehavioR package. Landfire
+wants heights in decimeters and crown bulk density in kg/m3 \* 100. I
+don’t know what that unit is called. AI says it’s a quintal. Anyway,
+that’s why I’m multiplying things. The last thing we need to do is make
+sure all the layers are using the same datum and projection and put all
+the layers in a stack.
 
 ``` r
 # treetops from Cloud2Trees to extract crown base height,
@@ -137,21 +140,10 @@ type = rep("lp", length(values(ba)))
 snerf = canFuel(values(ba), values(height_mean), values(tph),
     type)
 canopyBulkDensity = ba
-values(canopyBulkDensity) = as.integer(round(snerf$cbd * 100))
-```
+values(canopyBulkDensity) = snerf$cbd * 100
 
-<br> The last thing we need to do is make sure all the layers are using
-the same datum and projection and put all the layers in a stack.
 
-``` r
-# Calculate slope and aspect and reproject
-slope = terrain(elevation, v = "slope") |>
-    project(landfire_CC)
-aspect = terrain(elevation, v = "aspect") |>
-    project(landfire_CC)
-elevation = project(elevation, landfire_CC)
-
-# Put the layers together
+# Make a raster stack with all 7 layers
 # -----------------------------------------------------------------------------------------
 flamStack = c(elevation, slope, aspect, canopyHeight, canopyBaseHeight,
     canopyBulkDensity, canopyCover, landfire_FM)
@@ -163,10 +155,9 @@ for (i in 1:7) {
     values(flamStack[[i]]) = as.integer(round(values(flamStack[[i]])))
 }
 
-flamStack = flamStack[[c(1, 2, 3, 8, 7, 4, 5, 6)]]
-flamStack = mask(flamStack, flamStack$CBH)
-
-
+# get the layer order right and mask.
+flamStack = flamStack[[c(1, 2, 3, 8, 7, 4, 5, 6)]] |>
+    mask(flamStack$CBH)
 writeRaster(flamStack, "Landfire/Outputs/flamStack_nad83_goodRes_ints.tif",
     overwrite = T, gdal = "TFW=YES")
 ```
@@ -175,10 +166,10 @@ writeRaster(flamStack, "Landfire/Outputs/flamStack_nad83_goodRes_ints.tif",
 
 ### Modeling with firebehavioR
 
-The firebehavioR package in R allows you to model crown fire initiation
-and spread, and it turns out We already have all the data it needs to
-run the model. We need to get the NAs out of canopyBaseHeight and divide
-by 10 and divide canopyBulk Density by 100 to unscale them from what
+The firebehavioR package in R allows can model crown fire initiation and
+spread, and it turns out all the canopy fuel data it needs are in
+flamStack. We need to get the NAs out of canopyBaseHeight and divide by
+10 and divide canopyBulk Density by 100 to unscale them from what
 Flammap needed. The rest of the inputs we can estimate or get from data
 included with the package. Here are the arguments to the model function:
 
@@ -193,135 +184,112 @@ included with the package. Here are the arguments to the model function:
 
 <br>
 
-The package includes fuel models data from Anderson (1982), Scott
-(1999), and Scott and Burgan (2005). We can add up the surface fuels
-from those data to estimate sfc for our model. Mature lodgepole pine is
-often fuel model A10 from Anderson, Timber (litter and understory). For
-the Scott and Burgan models, it sounds to me like TL7, large downed
-logs, might be a good fit because of previous heavy MPB activity.
-Surface fuels consist of litter, herbaceous fuels, and shrubs, so We’ll
-just add all those up for our sfc argument.
+The package includes surface fuel models data from Anderson (1982),
+Scott (1999), and Scott and Burgan (2005). We can add up the surface
+fuels from those data to estimate sfc for our model. Mature lodgepole
+pine is often fuel model A10 from Anderson, Timber (litter and
+understory). For the Scott and Burgan models, it sounds to me like TU5
+might be a good fit because of previous heavy MPB activity. Surface
+fuels consist of litter, herbaceous fuels, and shrubs, so We’ll just add
+all those up for our sfc argument.
 
 ``` r
 # calculate canopy base height
-cbh_mean = subst(canopyBaseHeight, NA, 0)
+cbh_mean = subst(canopyBaseHeight, NA, 0)/10
+cbd_mean = subst(canopyBulkDensity, NA, 0)/100
+cfl_mean = cbd_mean
+values(cfl_mean) = snerf$cfl
 
 # Use data included with the package to estimate surface
 # fuel. We'll assume all of it gets burned.
-names(fuelModels)
-```
-
-    ##  [1] "fuelModelType" "loadLitter"    "load1hr"       "load10hr"     
-    ##  [5] "load100hr"     "loadLiveHerb"  "loadLiveWoody" "savLitter"    
-    ##  [9] "sav1hr"        "sav10hr"       "sav100hr"      "savLiveHerb"  
-    ## [13] "savLiveWoody"  "fuelBedDepth"  "mxDead"        "heat"         
-    ## [17] "description"   "source"
-
-``` r
 surfaceSums = rowSums(fuelModels[, 2:7])
 
+# run the model
 initSpread = cfis(fsg = values(cbh_mean), u10 = 10, effm = 10,
-    sfc = surfaceSums[["A10"]], cbd = values(canopyBulkDensity),
-    id = 1)
+    sfc = surfaceSums[["TU5"]], cbd = values(cbd_mean), id = 1)
 
-crownFireProb = ba
-values(crownFireProb) = as.integer(round(initSpread$mean.1))
-crownFireProb = mask(crownFireProb, canopyBaseHeight)
+crownFireProb = replace(cbh_mean, 1:ncell(cbh_mean), as.integer(round(initSpread$mean.1))) |>
+    mask(flamStack$CC)
 plot(crownFireProb, col = map.pal("bgyr", 100), main = "Crown Fire Probability (%) - Lodgepole")
 ```
 
 ![](README_files/figure-gfm/crown%20fire%20intiation%20and%20spread-1.png)<!-- -->
-<br> The sums of Scott and Burgan’s TL7 surface fuels and Anderson’s
-“Timber” surface fuels are very similar, but there are also some aspen
-stands in the Frisco Backyard. Let’s see how Crown fire probability
-looks if we code the fuels for aspen, “low load broadleaf litter,” model
-TL2.
+
+<br> There are also some aspen stands in the Frisco Backyard. Let’s see
+how Crown fire probability looks if we code the fuels for aspen, “low
+load broadleaf litter,” model TL2.
 
 ``` r
-initSpread = cfis(fsg = values(cbh_mean)/10, u10 = 10, effm = 10,
-    sfc = surfaceSums[["TL2"]], cbd = values(canopyBulkDensity)/100,
+initSpread = cfis(fsg = values(cbh_mean), u10 = 10, effm = 10,
+    sfc = surfaceSums[["TL2"]], cbd = values(canopyBulkDensity),
     id = 1)
-values(crownFireProb) = as.integer(round(initSpread$mean.1))
-crownFireProb = mask(crownFireProb, canopyBaseHeight)
+crownFireProb = replace(cbh_mean, 1:ncell(cbh_mean), as.integer(round(initSpread$mean.1))) |>
+    mask(flamStack$CC)
 plot(crownFireProb, col = map.pal("bgyr", 100), main = "Crown Fire Probability (%) Aspen")
 ```
 
-![](README_files/figure-gfm/tl7-1.png)<!-- --> <br> Not surprisingly,
-crown fire potential is much lower for the aspen fuel model. Let’s look
-at crown rate of spread. I’m going to stick with Scott and Burgan’s
-models because they offer more categories thus flexibility. I’ve set the
-fuel model to TL7.
+![](README_files/figure-gfm/tl2-1.png)<!-- -->
+
+<br> Not surprisingly, crown fire potential is much lower for the aspen
+fuel model. Let’s look at crown rate of spread. I’m going to stick with
+Scott and Burgan’s models because they offer more categories thus
+flexibility. I’ve set the fuel model to TU5.
 
 ``` r
 initSpread = cfis(fsg = values(cbh_mean)/10, u10 = 10, effm = 10,
-    sfc = surfaceSums[["TL7"]], cbd = values(canopyBulkDensity)/100,
+    sfc = surfaceSums[["TU5"]], cbd = values(canopyBulkDensity)/100,
     id = 1)
-crownROS = crownFireProb
-values(crownROS) = as.integer(round(initSpread$mean.2))
-crownROS = mask(crownROS, canopyBaseHeight)
+crownROS = replace(cbh_mean, 1:ncell(cbh_mean), as.integer(round(initSpread$mean.1))) |>
+    mask(flamStack$CC)
 plot(crownROS, col = map.pal("bgyr", 100), main = "Crown Fire ROS (meters/min) Lodgepole")
 ```
 
-![](README_files/figure-gfm/cROS-1.png)<!-- --> <br> \### Rothermel
-Model Okay, that was interesting, but there’s also the Rothermel fuel
-model which takes slope and aspect into consideration, which is
+![](README_files/figure-gfm/cROS-1.png)<!-- -->
+
+<br> \### Rothermel Model
+
+Okay, that was interesting, but firebehavior also has the Rothermel fire
+behavior model which takes slope and aspect into consideration, which is
 important in mountainous terrain. It’s a more complex model and it needs
-a lot more data, so we’ll need to get all that together. The canopy
-fuels data is mostly drone data. We can use standard fuel models from
-Anderson (1982) or Scott and Burgan (2005) to get the rest. We’ll also
-need to do some work so we can map the results back into a raster layer.
+a lot more data. The canopy fuels data is mostly drone data. I’ll use
+standard fuel models from Anderson (1982) or Scott and Burgan (2005) to
+get the rest. I also needed to do some work to map the results back into
+a raster layer.
 
 ``` r
-# Create rasters from the products of the canFuel function above.
-canopyBulkDensity = ba
-canopyBaseHeight = ba
-canopyFuelLoad = ba
-values(canopyBulkDensity) = snerf$cbd
-values(canopyBaseHeight) = snerf$cbh
-values(canopyFuelLoad) = snerf$cfl
+# make a raster stack 
+slope = classify(slope, matrix(c(NA,0), byrow=T, ncol=2))
+rothStack = c(cbh_mean, cbd_mean, cfl_mean, slope) |> `names<-`(c("cbh","cbd","cfl", "slope")) |> mask(canopyHeight)
 
-# Stack them up.
-rothStack = c(canopyBaseHeight, canopyBulkDensity, canopyFuelLoad, slope)
-names(rothStack) = c("cbh","cbd","cfl", "slope")
-rothStack = mask(rothStack, canopyHeight)
-
-# Get all the non-NA values in a dataframe.
+# Get non-NA values in a dataframe.
 fire_data = values(rothStack, na.rm=T, dataframe=T)
 
-# Get a list of all values from one raster in the stack so we can map fire risk estimates
-# back to it later.
-vs = values(rothStack$cbh)
+# Get a list of all values from one raster in the stack so we can map fire risk estimates back to it later.
+vs = values(rothStack$slope)
 
-# Standard fuel data from the package. Ultimately probably from Anderson or Scott and Burgan.
-surfaceFuels = fuelModels["TL7",1:16]
-fMoisture = fuelMoisture["D1L1",1:6] # Very dry, dead FM and fully cured herb.
-
-
-# Most of the crown fuel data is derived from our drone data.
+# The surface fuel model has a strong effect on many fire behavior metrics. 
+surfaceFuels = fuelModels["TL7",]
+fMoisture = fuelMoisture["D1L1",] # Very dry, dead FM and fully cured herb.
 crownFuel = data.frame(
   CBD = fire_data$cbd,
-  FMC = 10,
+  FMC = 100,
   CBH = fire_data$cbh,
   CFL = fire_data$cfl
 )
-
-# Slope is from drone data, the others are fire-weather variables. Wind adjustment factor
-# adjusts the open windspeed to windspeed near the ground.
 enviro = data.frame(
   slope = fire_data$slope, #na.omit(values(rothStack$slope)),
-  windspeed = 40,
+  windspeed = 60,
   direction = 0,
   waf = 0.2
 )
 
-# run the model
-fireB = rothermel(sapply(surfaceFuels, rep, nrow(enviro)), sapply(fMoisture, rep, nrow(enviro)), crownFuel, enviro)
+fireB = rothermel(sapply(surfaceFuels, rep, nrow(enviro)), sapply(fMoisture, rep, nrow(enviro)), crownFuel, enviro,
+                  rosMult=1.7, cfbForm="sr", folMoist="y")
 
-# Select some results and map them back to a raster.
-vs = replace(vs, as.numeric(rownames(fire_data)), fireB$fireBehavior$`Crown Fraction Burned [%]`)
+metric = replace(vs, as.numeric(rownames(fire_data)), fireB$fireBehavior$`Rate of Spread [m/min]`)
 ros = rothStack$cbh
-values(ros) = vs
-plot(ros, main="Crown Fraction Burned (%)", col=map.pal("bgyr", 100))
+values(ros) = metric
+plot(ros, main="Rate of Spread [m/min]", col=map.pal("bgyr", 100))
 ```
 
 ![](README_files/figure-gfm/rothermel-1.png)<!-- -->

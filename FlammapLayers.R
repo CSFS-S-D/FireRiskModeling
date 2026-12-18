@@ -92,11 +92,11 @@ canopyHeight = rasterize(trees, canopyCover, field="tree_height_m", fun="mean")*
 canopyBaseHeight = rasterize(trees, canopyCover, field="tree_cbh_m", fun="mean")*10 # (scale to match landfire)
   ba = subst(rasterize(trees, canopyCover, field="basal_area_m2", fun="sum")*100, NA, 0) # basal area/ha
   height_mean = subst(rasterize(trees, canopyCover, field="tree_height_m", fun="mean"), NA, 0) # Mean tree height
-  tph = subst(rasterize(trees, canopyCover, field="treeID", fun="length")*100, NA, 0) # trees per hectare
+  tph = subst(rasterize(trees, canopyCover, field="treeID", fun="count")*100, NA, 0) # trees per hectare
   type = rep("lp", length(values(ba)))
   snerf = canFuel(values(ba), values(height_mean), values(tph), type)
   canopyBulkDensity = ba
-  values(canopyBulkDensity) = as.integer(round(snerf$cbd*100))
+  values(canopyBulkDensity) = snerf$cbd*100
 
 
 # Put the layers together  -----------------------------------------------------------------------------------------
@@ -118,14 +118,28 @@ writeRaster(flamStack, "Landfire/Outputs/flamStack_nad83_goodRes_ints.tif", over
 ################################################################################
 ###########         Fire risk modeling with firebehavioR    ####################
 ################################################################################
-canopyBulkDensity = ba
-canopyBaseHeight = ba
-canopyFuelLoad = ba
-values(canopyBulkDensity) = snerf$cbd
-values(canopyBaseHeight) = snerf$cbh
-values(canopyFuelLoad) = snerf$cfl
+# calculate canopy base height
+cbh_mean = subst(canopyBaseHeight, NA, 0)/10
+cbd_mean = subst(canopyBulkDensity, NA, 0)/100
+cfl_mean = cbd_mean
+values(cfl_mean) = snerf$cfl
 
-rothStack = c(canopyBaseHeight, canopyBulkDensity, canopyFuelLoad, slope)
+# Use data included with the package to estimate surface fuel. We'll assume all of it gets burned.
+names(fuelModels)
+surfaceSums = rowSums(fuelModels[,2:7])
+
+initSpread = cfis(fsg=values(cbh_mean), u10=10, effm=10, sfc=surfaceSums[["TL7"]]/50, cbd=values(cbd_mean), id=1)
+
+crownFireProb = cbh_mean
+values(crownFireProb) = as.integer(round(initSpread$mean.1))
+crownFireProb = mask(crownFireProb, flamStack$elevation)
+plot(crownFireProb, col=map.pal("bgyr", 100), main="Crown Fire Probability (%) - Lodgepole")
+
+
+
+
+
+rothStack = c(cbh_mean, cbd_mean, cfl_mean, slope)
 names(rothStack) = c("cbh","cbd","cfl", "slope")
 rothStack = mask(rothStack, canopyHeight)
 #goodOnes = which(!is.na(values(rothStack$slope)))
@@ -138,11 +152,12 @@ fire_data = values(rothStack, na.rm=T, dataframe=T)
 vs = values(rothStack$cbh)
 
 # Standard fuel data from the package. Ultimately probably from Anderson and Scott and Burgan.
-surfaceFuels = fuelModels["TL4",1:16]
-fMoisture = fuelMoisture["D1L1",1:6] # Very dry, dead FM and fully cured herb.
+# The fuel model makes a huge difference
+surfaceFuels = fuelModels["TU5",]
+fMoisture = fuelMoisture["D1L1",] # Very dry, dead FM and fully cured herb.
 crownFuel = data.frame(
   CBD = fire_data$cbd,
-  FMC = 70,
+  FMC = 100,
   CBH = fire_data$cbh,
   CFL = fire_data$cfl
 )
@@ -160,5 +175,5 @@ vs = replace(vs, as.numeric(rownames(fire_data)), fireB$fireBehavior$`Rate of Sp
 ros = rothStack$cbh
 values(ros) = vs
 plot(ros, main="Rate of Spread [m/min]", col=map.pal("bgyr", 100))
-summary(fireB$fireBehavior$`Crown Fraction Burned [%]`)
+summary(fireB$fireBehavior$`Rate of Spread [m/min]`)
 
